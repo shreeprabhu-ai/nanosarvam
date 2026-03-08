@@ -71,6 +71,14 @@ def parse_args() -> argparse.Namespace:
         help="Field in the dataset that contains the raw text",
     )
     ds.add_argument(
+        "--text_template",
+        type=str,
+        default=None,
+        help="Python format string to combine multiple fields into one text, "
+             "e.g. 'Question: {question}\\nAnswer: {answer}'. "
+             "When set, --text_field is ignored.",
+    )
+    ds.add_argument(
         "--train_split",
         type=str,
         default="train",
@@ -81,6 +89,18 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="validation",
         help="Dataset split to use for validation (set to 'none' to skip validation)",
+    )
+    ds.add_argument(
+        "--max_samples",
+        type=int,
+        default=None,
+        help="Cap the number of examples loaded from the train split (None = use all)",
+    )
+    ds.add_argument(
+        "--max_val_samples",
+        type=int,
+        default=None,
+        help="Cap the number of examples loaded from the val split (None = use all)",
     )
     ds.add_argument(
         "--hf_token",
@@ -169,8 +189,10 @@ class HFTextDataset(torch.utils.data.Dataset):
         dataset_id: str,
         split: str,
         text_field: str = "text",
+        text_template: str | None = None,
         dataset_name: str | None = None,
         hf_token: str | None = None,
+        max_samples: int | None = None,
     ):
         from datasets import load_dataset
 
@@ -183,7 +205,7 @@ class HFTextDataset(torch.utils.data.Dataset):
 
         dataset = load_dataset(dataset_id, **load_kwargs)
 
-        if text_field not in dataset.column_names:
+        if not text_template and text_field not in dataset.column_names:
             available = dataset.column_names
             raise ValueError(
                 f"Field '{text_field}' not found in dataset. "
@@ -193,9 +215,11 @@ class HFTextDataset(torch.utils.data.Dataset):
 
         self.examples: list[str] = []
         for example in tqdm(dataset, desc=f"  caching {split}"):
-            text = example[text_field]
+            text = text_template.format(**example) if text_template else example[text_field]
             if text and text.strip():
                 self.examples.append(text)
+            if max_samples and len(self.examples) >= max_samples:
+                break
 
         print(f"  {len(self.examples):,} examples loaded from '{dataset_id}' ({split})")
 
@@ -360,8 +384,10 @@ def train(args: argparse.Namespace) -> None:
         dataset_id=args.dataset,
         split=args.train_split,
         text_field=args.text_field,
+        text_template=args.text_template,
         dataset_name=args.dataset_name,
         hf_token=hf_token,
+        max_samples=args.max_samples,
     )
 
     skip_validation = args.val_split.lower() == "none"
@@ -372,8 +398,10 @@ def train(args: argparse.Namespace) -> None:
                 dataset_id=args.dataset,
                 split=args.val_split,
                 text_field=args.text_field,
+                text_template=args.text_template,
                 dataset_name=args.dataset_name,
                 hf_token=hf_token,
+                max_samples=args.max_val_samples,
             )
         except Exception as e:
             logger.warning(
